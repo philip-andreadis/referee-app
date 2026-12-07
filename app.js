@@ -31,11 +31,14 @@ function minuteLabel(m, e) {
   const min = Math.floor(e.ms / 60000) + 1;
   return min > m.half ? `${base + m.half}+${min - m.half}'` : `${base + min}'`;
 }
+// A player is identified by number when there is one, otherwise by name.
+const pkey = (team, number, name) => team + ':' + (number !== '' && number != null ? '#' + Number(number) : 'n:' + String(name || '').trim().toLowerCase());
+const who = e => (e.number !== '' && e.number != null) ? '#' + e.number + (e.name ? ' ' + e.name : '') : (e.name || '?');
 // Score, second yellows and sendings-off are always worked out from the event list, so undo and edit stay consistent.
 function analyse(m) {
   const score = [0, 0], yellows = {}, off = {}, second = {};
   for (const e of m.events) {
-    const k = e.team + ':' + e.number;
+    const k = pkey(e.team, e.number, e.name);
     if (e.type === 'goal') score[e.own ? 1 - e.team : e.team]++;
     if (e.type === 'yellow') { yellows[k] = (yellows[k] || 0) + 1; if (yellows[k] === 2) { off[k] = true; second[e.id] = true; } }
     if (e.type === 'red') off[k] = true;
@@ -45,7 +48,7 @@ function analyse(m) {
 function describe(m, e, a) {
   const what = e.type === 'goal' ? (e.own ? 'Own goal' : 'Goal') : e.type === 'yellow' ? (a.second[e.id] ? 'Second yellow → Red card' : 'Yellow card') : 'Red card';
   const icon = e.type === 'goal' ? '⚽' : e.type === 'red' || a.second[e.id] ? '🟥' : '🟨';
-  return `${minuteLabel(m, e)} ${icon} ${what} – ${m.teams[e.team]} #${e.number}`;
+  return `${minuteLabel(m, e)} ${icon} ${what} – ${m.teams[e.team]} ${who(e)}`;
 }
 const sortEvents = m => m.events.sort((x, y) => x.half - y.half || x.ms - y.ms || x.id - y.id);
 function report(m) {
@@ -77,9 +80,9 @@ function eventDialog(team, type, existing) {
   const m = data.match;
   // The time is taken when the button is tapped, not when the number is confirmed.
   const half = m.phase === 'h2' || m.phase === 'ft' ? 2 : 1;
-  const e = existing ? { ...existing } : { id: Date.now(), team, type, number: '', own: false, half, ms: elapsed(m),
+  const e = existing ? { ...existing } : { id: Date.now(), team, type, number: '', name: '', own: false, half, ms: elapsed(m),
     when: m.phase === 'ht' ? 'HT' : m.phase === 'ft' ? 'FT' : '' };
-  let num = String(e.number);
+  let num = String(e.number ?? ''), name = e.name || '';
   const draw = () => {
     const title = { goal: 'Goal', yellow: 'Yellow card', red: 'Red card' };
     dlg.innerHTML = `<h2 style="margin-top:0">${existing ? 'Edit event' : esc(title[e.type] + ' – ' + m.teams[e.team])}</h2>
@@ -87,12 +90,19 @@ function eventDialog(team, type, existing) {
       <select id="team">${m.teams.map((n, i) => `<option value="${i}" ${i === e.team ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
       ${e.when ? '' : `<label class="muted">Minute of this half<input id="min" type="number" inputmode="numeric" min="1" max="99" value="${Math.floor(e.ms / 60000) + 1}"></label>`}` : ''}
     ${e.type === 'goal' ? `<label><input type="checkbox" id="own" ${e.own ? 'checked' : ''}>Own goal by a ${esc(m.teams[e.team])} player</label>` : ''}
-    <div class="muted center gap">Player number</div><div class="num">${num || '–'}</div><div class="warn"></div>
+    <div class="muted center gap">Player number</div><div class="num">${num || '–'}</div><input id="pname" maxlength="30" autocomplete="off" autocapitalize="words" placeholder="Or type the player's name" value="${esc(name)}"><div class="warn"></div>
     <div class="pad">${[1,2,3,4,5,6,7,8,9].map(n => `<button data-n="${n}">${n}</button>`).join('')}<button data-n="del">⌫</button><button data-n="0">0</button><button id="ok" class="go" ${num ? '' : 'disabled'}>Save</button></div>
     <div class="grid"><button id="cancel">Cancel</button>${existing ? '<button id="remove" class="stop">Delete</button>' : '<span></span>'}</div>`;
     const others = { ...m, events: m.events.filter(x => x.id !== e.id) };
-    const a = analyse(others), k = e.team + ':' + Number(num);
-    if (num) $('.warn', dlg).textContent = a.off[k] ? `#${Number(num)} has already been sent off` : a.yellows[k] ? (e.type === 'yellow' ? 'Second yellow: this will be a red card' : `#${Number(num)} already has a yellow card`) : '';
+    const a = analyse(others);
+    const check = () => {
+      const has = num !== '' || name.trim() !== '';
+      $('#ok', dlg).disabled = !has;
+      const k = pkey(e.team, num === '' ? '' : Number(num), name), w = num !== '' ? '#' + Number(num) : name.trim();
+      $('.warn', dlg).textContent = !has ? '' : a.off[k] ? `${w} has already been sent off` : a.yellows[k] ? (e.type === 'yellow' ? 'Second yellow: this will be a red card' : `${w} already has a yellow card`) : '';
+    };
+    const pn = $('#pname', dlg); pn.oninput = () => { name = pn.value; check(); };
+    check();
     dlg.querySelectorAll('[data-n]').forEach(b => b.onclick = () => {
       const n = b.dataset.n;
       if (n === 'del') num = num.slice(0, -1); else if (num.length < 2 && !(num === '' && n === '0')) num += n;
@@ -108,8 +118,8 @@ function eventDialog(team, type, existing) {
     on('#cancel', () => dlg.close(), dlg);
     on('#remove', () => { if (!confirm('Delete this event?')) return; m.events = m.events.filter(x => x.id !== e.id); save(); dlg.close(); render(); }, dlg);
     on('#ok', () => {
-      e.number = Number(num);
-      if (a.off[e.team + ':' + e.number] && !confirm(`#${e.number} has already been sent off. Save anyway?`)) return;
+      e.number = num === '' ? '' : Number(num); e.name = name.trim();
+      if (a.off[pkey(e.team, e.number, e.name)] && !confirm(`${who(e)} has already been sent off. Save anyway?`)) return;
       m.events = [...others.events, e]; sortEvents(m); save(); dlg.close(); render();
     }, dlg);
   };
